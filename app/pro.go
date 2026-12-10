@@ -64,6 +64,9 @@ type Pro struct {
 	status  string
 	trigger chan bool
 	last    time.Time
+	// quota de téléchargement Ballchasing atteint : on attend avant de réessayer
+	dlBlockedUntil time.Time
+	dlNote         string
 }
 
 func NewPro(store *Store) *Pro {
@@ -359,13 +362,19 @@ func (p *Pro) syncTournament(id string) error {
 	p.saveTours()
 	var todo []*ProMatch
 	for _, m := range p.matches {
-		if m.Tournament == id && m.ReplayStatus != "downloaded" && len(m.BCStats) == 0 {
+		if m.Tournament == id && m.ReplayStatus != "downloaded" {
 			todo = append(todo, m)
 		}
 	}
+	blocked := time.Now().Before(p.dlBlockedUntil)
 	p.mu.Unlock()
+	// les games les plus récentes d'abord : si le quota tombe, ce sont elles qu'on veut
+	sort.Slice(todo, func(i, j int) bool { return todo[i].Date > todo[j].Date })
 
 	for i, m := range todo {
+		if blocked {
+			break
+		}
 		p.setStatus(fmt.Sprintf("Téléchargement des replays %d/%d", i+1, len(todo)))
 		fn := safeName(m.ID) + ".replay"
 		err := p.download(m.ID, filepath.Join(p.dir, "replays", fn))
@@ -376,16 +385,31 @@ func (p *Pro) syncTournament(id string) error {
 			m.ReplayStatus, m.ReplayError = "failed", err.Error()
 		}
 		p.saveMatch(m)
+		if err != nil && !strings.Contains(err.Error(), " 404") {
+			// quota journalier (ou refus temporaire) : on arrête et on réessaiera plus tard
+			blocked = true
+			p.dlBlockedUntil = time.Now().Add(time.Hour)
+			p.dlNote = fmt.Sprintf("Limite de téléchargement Ballchasing atteinte : %d replay(s) en attente. Nouvel essai automatique à %s.", len(todo)-i, p.dlBlockedUntil.Format("15:04"))
+			log.Println("ballchasing:", err)
+		}
 		p.mu.Unlock()
-		if err != nil {
-			// repli : les stats déjà calculées par Ballchasing
-			var raw json.RawMessage
-			if e2 := p.bcJSON("/replays/"+url.PathEscape(m.ID), &raw); e2 == nil {
-				p.mu.Lock()
-				m.BCStats = raw
-				p.saveMatch(m)
-				p.mu.Unlock()
-			}
+	}
+	if !blocked {
+		p.mu.Lock()
+		p.dlNote = ""
+		p.mu.Unlock()
+	}
+	// repli en attendant : les stats déjà calculées par Ballchasing (scores, buts…)
+	for _, m := range todo {
+		if m.ReplayStatus == "downloaded" || len(m.BCStats) > 0 {
+			continue
+		}
+		var raw json.RawMessage
+		if e2 := p.bcJSON("/replays/"+url.PathEscape(m.ID), &raw); e2 == nil {
+			p.mu.Lock()
+			m.BCStats = raw
+			p.saveMatch(m)
+			p.mu.Unlock()
 		}
 	}
 	return nil
@@ -442,7 +466,7 @@ func (p *Pro) State() map[string]any {
 			"analysis": liteAnalysis(m.Analysis), "bc": len(m.BCStats) > 0,
 		})
 	}
-	return map[string]any{"hasKey": p.store.Settings().BallchasingKey != "", "running": p.running, "status": p.status, "tournaments": tours, "matches": ms}
+	return map[string]any{"hasKey": p.store.Settings().BallchasingKey != "", "running": p.running, "status": p.status, "quota": p.dlNote, "tournaments": tours, "matches": ms}
 }
 
 func (p *Pro) Get(id string) (*ProMatch, bool) {
@@ -500,6 +524,10 @@ func (a *API) proRoutes(mux *http.ServeMux) {
 		writeJSON(w, map[string]bool{"ok": true})
 	}))
 	mux.HandleFunc("POST /api/pro/sync", a.guard(func(w http.ResponseWriter, r *http.Request) {
+		// mise à jour forcée : on retente aussi les replays bloqués par le quota
+		a.pro.mu.Lock()
+		a.pro.dlBlockedUntil = time.Time{}
+		a.pro.mu.Unlock()
 		a.pro.Trigger()
 		writeJSON(w, map[string]bool{"ok": true})
 	}))

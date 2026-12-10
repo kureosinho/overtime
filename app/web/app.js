@@ -540,7 +540,7 @@ function renderGameView(g, rec, opts) {
     <div class="between"><div class="metaline">${opts.tag ? `<span class="pill">${esc(opts.tag)}</span>` : `<span class="pill">${plName(g.playlist)}</span>`}<span class="pill">${esc(g.map)}</span><span class="pill">${fmtDateLong(g.time)} à ${fmtTime(g.time)}</span><span class="pill">${mmss(g.seconds)}${g.overtime ? " · prolongation" : ""}</span>${g.mmrDelta != null ? `<span class="pill">MMR <b>${g.mmr}</b>&nbsp;<span class="${g.mmrDelta >= 0 ? "up" : "down"}">${g.mmrDelta >= 0 ? "+" : ""}${g.mmrDelta}</span></span>` : ""}</div>
     <div class="row" style="margin-top:16px"><button class="btn sm hot" id="shareG">${ICON.camera}Créer l'image pour X</button>${opts.pro ? "" : `<button class="btn sm danger" id="delg">${ICON.trash}Supprimer cette game</button>`}</div></div>`;
   if (!g.a) {
-    html += `<div class="note" style="margin-top:22px">${opts.pro && rec.replayStatus === "failed" ? "Le replay n'a pas pu être téléchargé depuis Ballchasing : " + esc(rec.replayError || "") : rec.analysisError ? "L'analyse de ce replay a échoué : " + esc(rec.analysisError) : rec.replayStatus === "downloaded" ? "Le replay est en cours d'analyse : le Rating 3.0 et les stats avancées arrivent dans quelques secondes." : "Pas de replay disponible pour cette game : seules les stats du tableau des scores sont affichées."}</div>`;
+    html += `<div class="note" style="margin-top:22px">${opts.pro && rec.replayStatus === "failed" ? "Le replay n'a pas encore pu être téléchargé depuis Ballchasing (nouvel essai automatique, ou bouton Mettre à jour) : " + esc(rec.replayError || "") : rec.analysisError ? "L'analyse de ce replay a échoué : " + esc(rec.analysisError) : rec.replayStatus === "downloaded" ? "Le replay est en cours d'analyse : le Rating 3.0 et les stats avancées arrivent dans quelques secondes." : "Pas de replay disponible pour cette game : seules les stats du tableau des scores sont affichées."}</div>`;
     view.innerHTML = html; if (!opts.pro) bindDel(g); bindShare(g, opts); return;
   }
   const tabs = [["rating", "Rating 3.0"], ["boost", "Boost"], ["vitesse", "Vitesse"], ["position", "Placement"], ["duels", "Duels et ballon"], ["meca", "Mécaniques"], ["terrain", "Terrain"], ["chrono", "Chronologie"]];
@@ -1194,6 +1194,7 @@ function renderProTournament(id) {
   <section class="glass hero"><div><div class="who">${ICON.trophy}&nbsp;Compétition suivie sur Ballchasing</div><h1>${esc(t.name)}</h1>
     <p class="lede" style="margin-top:14px">${series.length} série(s) · ${games.length} game(s)${games.length ? ` · ${analyzed} analysée(s)` : ""}</p>
     <div class="row" style="margin-top:6px"><button class="btn sm ghost" id="psync">${ICON.sync}Mettre à jour</button><span class="muted" id="prostatus">${esc(d.status || (t.lastSync ? `Mis à jour à ${fmtTime(t.lastSync)}` : "Récupération en cours…"))}</span></div>
+    ${d.quota ? `<div class="note" style="margin-top:12px">${esc(d.quota)} Les games concernées affichent déjà le score et les stats de base ; le Rating 3.0 arrivera dès que leur replay sera téléchargé.</div>` : ""}
     ${t.error ? `<div class="note err" style="margin-top:12px">${esc(t.error)}</div>` : ""}</div></section>
   <div class="seg" role="tablist">${[["results", "Résultats"], ["players", "Classement des joueurs"], ["teams", "Équipes"]].map(([k, l]) => `<button data-pt="${k}" class="${proTab === k ? "on" : ""}">${l}</button>`).join("")}</div><div id="ptc"></div>`;
   view.innerHTML = html;
@@ -1351,7 +1352,7 @@ function renderProSeries(id) {
     <h2>Les games</h2><div class="games">${gs.map((g, i) => {
       const k = g.teamKeys || s.teams; const sc0 = k[0] === s.teams[0] ? g.score[0] : g.score[1], sc1 = k[0] === s.teams[0] ? g.score[1] : g.score[0];
       const best = g.people.filter((p) => p.r != null).sort((a, b) => b.r - a.r)[0];
-      return `<a class="game pg" href="#/pro/g/${encodeURIComponent(g.guid)}"><span class="gnum">G${i + 1}</span><span class="mode"><b>${esc(g.map)}</b><span>${mmss(g.seconds)}${g.overtime ? " · prolongation" : ""}</span></span><span class="score"><span class="t0">${sc0}</span><i>–</i><span class="t1">${sc1}</span></span><span class="statline">${best ? `<span>★ <b>${esc(best.name)}</b> ${nf(best.r, 2)}</span>` : g.pm.replayStatus === "failed" ? `<span class="tag">replay indisponible</span>` : `<span class="tag">analyse en attente</span>`}</span>${ICON.chev}</a>`;
+      return `<a class="game pg" href="#/pro/g/${encodeURIComponent(g.guid)}"><span class="gnum">G${i + 1}</span><span class="mode"><b>${esc(g.map)}</b><span>${mmss(g.seconds)}${g.overtime ? " · prolongation" : ""}</span></span><span class="score"><span class="t0">${sc0}</span><i>–</i><span class="t1">${sc1}</span></span><span class="statline">${best ? `<span>★ <b>${esc(best.name)}</b> ${nf(best.r, 2)}</span>` : g.pm.replayStatus === "failed" ? `<span class="tag" title="${esc(g.pm.replayError || "")}">replay en attente</span>` : `<span class="tag">analyse en attente</span>`}</span>${ICON.chev}</a>`;
     }).join("")}</div>`;
   // stats des joueurs sur la série
   const agg = {};
@@ -1510,7 +1511,7 @@ async function boot() {
       const pro = await api("/api/pro").catch(() => null);
       const proSig = pro ? pro.matches.length + ":" + pro.tournaments.map((t) => t.lastSync).join(",") + ":" + pro.running : "";
       const changed = st.counts.matches !== S.state.counts.matches || st.sync.lastSync !== S.state.sync.lastSync || proSig !== S.proSig;
-      if (pro && (pro.running !== S.pro?.running || pro.status !== S.pro?.status)) { S.pro.running = pro.running; S.pro.status = pro.status; if (S.proMode && $("#prostatus")) $("#prostatus").textContent = pro.status || (pro.running ? "Synchronisation…" : ""); }
+      if (pro && (pro.running !== S.pro?.running || pro.status !== S.pro?.status)) { S.pro.running = pro.running; S.pro.status = pro.status; S.pro.quota = pro.quota; if (S.proMode && $("#prostatus")) $("#prostatus").textContent = pro.status || (pro.running ? "Synchronisation…" : ""); }
       S.state = st; renderStatus();
       if (pro && pro.matches.some((m) => m.replayStatus === "downloaded" && !m.analysis && !m.analysisError) && !Q.running) runQueue();
       if (changed && !Q.running) { await refresh(); runQueue(); }
